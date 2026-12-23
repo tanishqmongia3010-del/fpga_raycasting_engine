@@ -1,0 +1,13 @@
+/build/
+/.Xil/
+/xsim.dir/
+*.jou
+*.log
+*.str
+*.wdb
+*.dcp
+*.bit
+*.ltx
+*.pb
+__pycache__/
+dfx_runtime.txt
