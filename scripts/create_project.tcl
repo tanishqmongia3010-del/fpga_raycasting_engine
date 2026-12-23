@@ -4,7 +4,7 @@ set build_dir [file join $repo_root build]
 create_project fpga_raycasting_engine $build_dir -part xc7a100tcsg324-1 -force
 
 add_files -fileset sources_1 [glob -directory [file join $repo_root rtl] *.v]
-foreach name {maze cam_x_lut dir_x_lut dir_y_lut plane_x_lut plane_y_lut recip_lut enemy_sprite gun_sprite} {
+foreach name {maze cam_x_lut dir_x_lut dir_y_lut plane_x_lut plane_y_lut recip_lut} {
     add_files -fileset sources_1 [file join $repo_root mem ${name}.mem]
 }
 add_files -fileset constrs_1 [file join $repo_root constraints nexys_a7.xdc]

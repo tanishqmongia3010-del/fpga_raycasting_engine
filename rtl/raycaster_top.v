@@ -7,14 +7,11 @@ module raycaster_top(
     input  wire       btn_down,
     input  wire       btn_left,
     input  wire       btn_right,
-    input  wire       btn_fire,   // BTNC
     output reg        vga_hsync,
     output reg        vga_vsync,
     output reg  [3:0] vga_r,
     output reg  [3:0] vga_g,
-    output reg  [3:0] vga_b,
-    output wire [6:0] seg,
-    output wire [7:0] an
+    output reg  [3:0] vga_b
 );
 
     wire rst = ~cpu_resetn;
@@ -100,58 +97,6 @@ module raycaster_top(
         .col_wr_data (engine_col_data)
     );
 
-    // Capture center column wall height for hitscan depth test
-    reg [8:0] center_wall_h;
-    always @(posedge clk) begin
-        if (rst) center_wall_h <= 9'd0;
-        else if (col_we && col_wr_addr == 10'd320)
-            center_wall_h <= col_wr_data[8:0];
-    end
-
-    // Enemy sprite + shooting + game state
-    wire               spr_visible, muzzle_flash;
-    wire signed [11:0] spr_sx;
-    wire         [8:0] spr_h;
-    wire        [13:0] score;
-    wire         [6:0] health, ammo;
-
-
-    // Sprite controller
-    wire spr_hit_flash, gun_recoil;
-    sprite_unit u_sprite (
-        .clk           (clk),
-        .rst           (rst),
-        .tick          (vblank_start),
-        .btn_fire      (btn_fire),
-        .pos_x         (pos_x),
-        .pos_y         (pos_y),
-        .dir_x         (dir_x),
-        .dir_y         (dir_y),
-        .center_wall_h (center_wall_h),
-        .spr_visible   (spr_visible),
-        .spr_sx        (spr_sx),
-        .spr_h         (spr_h),
-        .spr_hit_flash (spr_hit_flash),
-        .muzzle_flash  (muzzle_flash),
-        .gun_recoil    (gun_recoil),
-        .score         (score),
-        .health        (health),
-        .ammo          (ammo),
-        .enemy_x       (),
-        .enemy_y       ()
-    );
-
-    // 7-segment HUD
-    seg7_hud u_hud (
-        .clk    (clk),
-        .rst    (rst),
-        .score  (score),
-        .health (health),
-        .ammo   (ammo),
-        .seg    (seg),
-        .an     (an)
-    );
-
     // Dual-port column buffer
     (* ram_style = "block" *) reg [9:0] col_buf [0:2047];
     wire [10:0] wr_addr = {~buf_sel, col_wr_addr};
@@ -165,20 +110,11 @@ module raycaster_top(
         if (pix_en) col_rd_data <= col_buf[rd_addr];
     end
 
-    // Sprite & Gun ROMs (small enough for distributed/BRAM)
-    reg [11:0] enemy_rom [0:255];
-    reg [11:0] gun_rom   [0:1023];
-    initial begin
-        $readmemh("enemy_sprite.mem", enemy_rom);
-        $readmemh("gun_sprite.mem",   gun_rom);
-    end
-
     // 1-cycle pipeline delay to match col_buf read
-    reg [9:0] sx_d1, sy_d1;
+    reg [9:0] sy_d1;
     reg       hsync_d1, vsync_d1, de_d1;
     always @(posedge clk) begin
         if (pix_en) begin
-            sx_d1    <= sx;
             sy_d1    <= sy;
             hsync_d1 <= hsync;
             vsync_d1 <= vsync;
@@ -193,37 +129,7 @@ module raycaster_top(
     wire [9:0] wall_top    = 10'd240 - half_h;
     wire [9:0] wall_bottom = 10'd240 + half_h;
 
-    // Enemy sprite bounds & UV
-    wire signed [11:0] spr_half = {3'b000, spr_h[8:1]};
-    wire signed [11:0] spr_left = spr_sx - spr_half;
-    wire signed [11:0] spr_top  = 12'sd240 - spr_half;
-    wire signed [11:0] rel_x    = $signed({2'b00, sx_d1}) - spr_left;
-    wire signed [11:0] rel_y    = $signed({2'b00, sy_d1}) - spr_top;
-
-    wire in_spr_box = spr_visible && (spr_h >= wall_h) &&
-                      (rel_x >= 12'sd0) && (rel_x < $signed({3'b000, spr_h})) &&
-                      (rel_y >= 12'sd0) && (rel_y < $signed({3'b000, spr_h}));
-
-    wire [3:0] spr_u = (rel_x * 16) / (spr_h == 9'd0 ? 9'd1 : spr_h);
-    wire [3:0] spr_v = (rel_y * 16) / (spr_h == 9'd0 ? 9'd1 : spr_h);
-    wire [11:0] spr_px = enemy_rom[{spr_v, spr_u}];
-
-    // Gun overlay: 128x128 box at bottom-center (x: 256..383, y: 352..479), 4x scale
-    wire in_gun = (sx_d1 >= 10'd256) && (sx_d1 < 10'd384) && (sy_d1 >= 10'd352);
-    wire [4:0] gun_u = (sx_d1 - 10'd256) >> 2;
-    wire [4:0] gun_v = (sy_d1 - 10'd352) >> 2;
-    wire [11:0] gun_px = gun_rom[{gun_v, gun_u}];
-
-    // Muzzle flash box above barrel
-    wire in_flash = muzzle_flash &&
-                    (sx_d1 >= 10'd304) && (sx_d1 < 10'd336) &&
-                    (sy_d1 >= 10'd320) && (sy_d1 < 10'd356);
-
-    // Crosshair at screen center (320, 240)
-    wire in_crosshair = ((sx_d1 == 10'd320) && (sy_d1 >= 10'd234) && (sy_d1 <= 10'd246)) ||
-                        ((sy_d1 == 10'd240) && (sx_d1 >= 10'd314) && (sx_d1 <= 10'd326));
-
-    // Final pixel priority: Crosshair > Gun > Flash > Enemy > Wall/Ceiling/Floor
+    // Shade the ceiling, walls and floor.
     reg [3:0] paint_r, paint_g, paint_b;
     always @(*) begin
         if (sy_d1 < wall_top) begin
@@ -238,25 +144,6 @@ module raycaster_top(
             paint_r = 4'h2; paint_g = 4'h3; paint_b = 4'h2; // Floor
         end
 
-        if (in_spr_box && spr_px != 12'hF0F) begin
-            paint_r = spr_px[11:8];
-            paint_g = spr_px[7:4];
-            paint_b = spr_px[3:0];
-        end
-
-        if (in_flash) begin
-            paint_r = 4'hF; paint_g = 4'hD; paint_b = 4'h2;
-        end
-
-        if (in_gun && gun_px != 12'hF0F) begin
-            paint_r = gun_px[11:8];
-            paint_g = gun_px[7:4];
-            paint_b = gun_px[3:0];
-        end
-
-        if (in_crosshair) begin
-            paint_r = 4'h0; paint_g = 4'hF; paint_b = 4'h0;
-        end
     end
 
     // VGA outputs
